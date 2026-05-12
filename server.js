@@ -24,46 +24,56 @@ const prisma = new PrismaClient({
   },
 });
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // Initialize database on startup
 const initializeDatabase = async () => {
-  try {
-    // Test connection
-    await prisma.$connect();
-    console.log('✅ Connected to database');
+  let retries = 5;
+  let connected = false;
 
+  while (retries > 0 && !connected) {
+    try {
+      await prisma.$connect();
+      connected = true;
+      console.log('Connected to database');
+    } catch (error) {
+      retries--;
+      if (retries === 0) throw error;
+      console.warn(`Database connection failed. Retrying in 2s... (${5 - retries}/5)`);
+      await sleep(2000);
+    }
+  }
+
+  try {
     // Ensure only one exchange rate exists - delete all if multiple exist, create if none exists
     const existingRates = await prisma.exchangeRate.findMany();
     if (existingRates.length === 0) {
-      // No rate exists, create default
       await prisma.exchangeRate.create({
         data: {
           rate: 120.50
         }
       });
-      console.log('✅ Default exchange rate created');
+      console.log('Default exchange rate created');
     } else if (existingRates.length > 1) {
-      // Multiple rates exist, keep only the most recent one
-      const latestRate = existingRates.sort((a, b) => 
+      const latestRate = existingRates.sort((a, b) =>
         new Date(b.updatedAt) - new Date(a.updatedAt)
       )[0];
-      
-      // Delete all rates
+
       await prisma.exchangeRate.deleteMany({});
-      
-      // Create only the latest rate
+
       await prisma.exchangeRate.create({
         data: {
           rate: latestRate.rate
         }
       });
-      console.log(`✅ Cleaned up ${existingRates.length - 1} duplicate rate(s), kept most recent rate`);
+      console.log(`Cleaned up ${existingRates.length - 1} duplicate rate(s), kept most recent rate`);
     } else {
-      console.log('✅ Exchange rate verified (single rate exists)');
+      console.log('Exchange rate verified (single rate exists)');
     }
 
-    console.log('✅ Database initialized successfully');
+    console.log('Database initialized successfully');
   } catch (error) {
-    console.error('❌ Database initialization error:', error);
+    console.error('Database initialization error:', error);
   }
 };
 
@@ -745,3 +755,4 @@ const startServer = async () => {
 };
 
 startServer().catch(console.error);
+

@@ -18,6 +18,11 @@ type Line = {
   notes: string;
 };
 
+type ParsedMoney = {
+  amount: number;
+  currency: 'USD' | 'NGN' | 'UNKNOWN';
+};
+
 const normalizeItem = (item: RateItem): Line => ({
   item_name: item.item_name || item.route || 'Rate line',
   rate: String(item.rate || item.amount_per_kg || ''),
@@ -27,11 +32,33 @@ const normalizeItem = (item: RateItem): Line => ({
   notes: item.notes || ''
 });
 
+const parseMoney = (raw: string): ParsedMoney | null => {
+  if (!raw) return null;
+  const amountMatch = raw.match(/-?\d+(\.\d+)?/);
+  if (!amountMatch) return null;
+
+  const amount = Number(amountMatch[0]);
+  if (!Number.isFinite(amount)) return null;
+
+  const upper = raw.toUpperCase();
+  if (upper.includes('USD')) return { amount, currency: 'USD' };
+  if (upper.includes('NGN') || upper.includes('NAIRA')) return { amount, currency: 'NGN' };
+  return { amount, currency: 'UNKNOWN' };
+};
+
+const formatNgn = (value: number): string =>
+  `₦${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const formatUsd = (value: number): string =>
+  `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 const RatesPage = () => {
   const [rateCards, setRateCards] = useState<RateCard[]>(FALLBACK_RATES);
   const [selectedCard, setSelectedCard] = useState<RateCard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [weightKg, setWeightKg] = useState('1');
+  const [usdToNgnRate, setUsdToNgnRate] = useState('');
 
   useEffect(() => {
     loadRateCards();
@@ -70,9 +97,36 @@ const RatesPage = () => {
             <h1 className="text-3xl font-bold text-gray-900">{selectedCard.title}</h1>
             {selectedCard.description && <p className="text-gray-600 mt-2">{selectedCard.description}</p>}
 
+            <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Goods weight (kg)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={weightKg}
+                  onChange={(e) => setWeightKg(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  placeholder="e.g. 1"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Current dollar rate (USD to NGN)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={usdToNgnRate}
+                  onChange={(e) => setUsdToNgnRate(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  placeholder="e.g. 1600"
+                />
+              </div>
+            </div>
+
             <div className="mt-6 space-y-3">
               {selectedLines.map((line, idx) => (
-                <div key={idx} className="border border-gray-200 rounded-lg p-4">
+                <div key={idx} className="border border-gray-200 rounded-lg p-4 space-y-3">
                   <h3 className="font-semibold text-gray-900">{line.item_name}</h3>
                   <div className="mt-2 flex flex-wrap gap-2 text-sm">
                     <span className="bg-primary-50 text-primary-700 px-2 py-1 rounded-md font-semibold">{line.rate}{line.unit ? ` / ${line.unit}` : ''}</span>
@@ -80,6 +134,47 @@ const RatesPage = () => {
                     {line.timeline && <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded-md">{line.timeline}</span>}
                     {line.notes && <span className="bg-gray-100 text-gray-700 px-2 py-1 rounded-md">{line.notes}</span>}
                   </div>
+
+                  {(() => {
+                    const rateData = parseMoney(line.rate);
+                    const customsData = parseMoney(line.customs);
+                    const kgUnit = line.unit.toLowerCase().includes('kg');
+                    const weight = Number(weightKg);
+                    const dollarRate = Number(usdToNgnRate);
+
+                    const validWeight = Number.isFinite(weight) && weight > 0;
+                    const validDollarRate = Number.isFinite(dollarRate) && dollarRate > 0;
+                    const canConvertRate = rateData?.currency === 'NGN' || (rateData?.currency === 'USD' && validDollarRate);
+                    const canConvertCustoms = !customsData || customsData.currency === 'NGN' || (customsData.currency === 'USD' && validDollarRate);
+                    const canCalculate = kgUnit && !!rateData && validWeight && canConvertRate && canConvertCustoms;
+
+                    if (!kgUnit) {
+                      return <p className="text-xs text-gray-500">Calculator works for per-kg lines only.</p>;
+                    }
+
+                    if (!canCalculate) {
+                      return <p className="text-xs text-gray-500">Enter a valid kg value and dollar rate to calculate total.</p>;
+                    }
+
+                    const freightUsd = rateData.currency === 'USD' ? weight * rateData.amount : null;
+                    const freightNgn = rateData.currency === 'USD' ? (freightUsd as number) * dollarRate : weight * rateData.amount;
+                    const customsNgn = customsData
+                      ? customsData.currency === 'USD'
+                        ? weight * customsData.amount * dollarRate
+                        : weight * customsData.amount
+                      : 0;
+                    const totalNgn = freightNgn + customsNgn;
+
+                    return (
+                      <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 text-sm space-y-1">
+                        <p className="font-semibold text-gray-900">Estimated total</p>
+                        {freightUsd !== null && <p className="text-gray-700">Freight: {formatUsd(freightUsd)}</p>}
+                        <p className="text-gray-700">Freight (NGN): {formatNgn(freightNgn)}</p>
+                        <p className="text-gray-700">Customs (NGN): {formatNgn(customsNgn)}</p>
+                        <p className="font-semibold text-gray-900">Total (NGN): {formatNgn(totalNgn)}</p>
+                      </div>
+                    );
+                  })()}
                 </div>
               ))}
               {selectedLines.length === 0 && <p className="text-gray-500">No pricing lines.</p>}
